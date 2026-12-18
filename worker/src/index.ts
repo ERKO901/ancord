@@ -23,7 +23,7 @@ import type { SignedDirectory } from "./registry/directory";
 import { KV_DIRECTORY, KV_SNAPSHOT } from "./registry/snapshot";
 import { selectNodes, type Snapshot } from "./routing";
 import { issueTicket } from "./ticket";
-import { handleRelay } from "./relay";
+import { handleConnect, handleRelay, precheck } from "./relay";
 
 export { Registry } from "./registry/registry";
 export { RateLimiter } from "./limiter";
@@ -73,9 +73,20 @@ function parseExclude(raw: string | null): Set<string> {
   return new Set(ids);
 }
 
-async function handleRoute(request: Request, env: Env, cfg: Config): Promise<Response> {
-  const ek = new URL(request.url).searchParams.get("ek");
+interface RoutePlan {
+  epoch: number;
+  nowS: number;
+  ek: string;
+  nodes: { id: string; host: string }[];
+}
+
+/** Výběr nodů pro klienta, společný pro `/route` a `/connect` (PROTOCOL §8, §8.3). */
+async function planRoute(request: Request, env: Env, cfg: Config): Promise<RoutePlan> {
+  const params = new URL(request.url).searchParams;
+  const ek = params.get("ek");
   if (!ek || !b64uDecodeLen(ek, 32)) throw new HttpError("bad_request", "query parameter 'ek' must be a 32 byte key in base64url");
+  // Neplatné `exclude` odmítnout dřív, než se čte snapshot.
+  const exclude = parseExclude(params.get("exclude"));
 
   const snap = await readSnapshot(env);
   if (!snap) throw new HttpError("unavailable", "routing snapshot is not available yet", 5);
@@ -88,7 +99,6 @@ async function handleRoute(request: Request, env: Env, cfg: Config): Promise<Res
 
   // Klient s více spojeními (kompartmenty, client/ANONYMITA.md §2.4) vyloučí nody, na kterých už spojení má.
   // Když by nezbyl žádný node, výjimky se ignorují: lepší sdílený node než žádné spojení.
-  const exclude = parseExclude(new URL(request.url).searchParams.get("exclude"));
   const allowed = live.filter((n) => !exclude.has(n.id));
   const cf = (request.cf ?? {}) as Record<string, unknown>;
   const chosen = selectNodes(
@@ -102,12 +112,25 @@ async function handleRoute(request: Request, env: Env, cfg: Config): Promise<Res
     cfg.routeNodes,
     cfg.routing.nearKm,
   );
+  return { epoch: snap.epoch, nowS, ek, nodes: chosen.map((n) => ({ id: n.id, host: n.host })) };
+}
+
+async function handleRoute(request: Request, env: Env, cfg: Config): Promise<Response> {
+  const plan = await planRoute(request, env, cfg);
   const signer = await workerSigner(env.WORKER_SIGNING_KEY);
-  const exp = nowS + cfg.ticketTtlS;
+  const exp = plan.nowS + cfg.ticketTtlS;
   const nodes = await Promise.all(
-    chosen.map(async (n) => ({ node_id: n.id, hostname: n.host, ticket: await issueTicket(signer, n.id, ek, exp) })),
+    plan.nodes.map(async (n) => ({ node_id: n.id, hostname: n.host, ticket: await issueTicket(signer, n.id, plan.ek, exp) })),
   );
-  return json({ epoch: snap.epoch, ttl: cfg.ticketTtlS, nodes });
+  return json({ epoch: plan.epoch, ttl: cfg.ticketTtlS, nodes });
+}
+
+/** `GET /connect` (PROTOCOL §8.3): `/route` a relay jedním požadavkem, failover dělá Worker. */
+async function handleConnectRoute(request: Request, env: Env, cfg: Config): Promise<Response> {
+  const early = precheck(request, cfg);
+  if (early) return early;
+  const plan = await planRoute(request, env, cfg);
+  return handleConnect(env, cfg, plan.ek, plan.nodes.map((n) => n.id), plan.nowS);
 }
 
 async function handleDirectory(env: Env, cfg: Config): Promise<Response> {
@@ -310,6 +333,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   if (path === "/register/activate" && method === "POST") return handleSigned(request, env, cfg, "activate");
   if (path === "/deregister" && method === "POST") return handleSigned(request, env, cfg, "deregister");
   if (path === "/ws" && method === "GET") return handleWs(request, env, cfg);
+  if (path === "/connect" && method === "GET") return handleConnectRoute(request, env, cfg);
   if (path.startsWith("/relay/") && method === "GET") return handleRelay(request, env, cfg, path.slice("/relay/".length), clock.nowS());
   if (path === "/wake" && method === "POST") return handleWakeRoute(request, env, cfg);
   if (path === "/push/register" && (method === "POST" || method === "DELETE")) {

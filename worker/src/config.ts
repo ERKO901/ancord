@@ -49,7 +49,8 @@ export interface Config {
    * aby operátor nodu nedostal jeho IP. `maskIp` se pošle jako `x-real-ip`: u subrequestu do stejné zóny
    * z ní Cloudflare odvodí `cf-connecting-ip` (a `cloudflared` z ní `x-forwarded-for`).
    */
-  relay: { enabled: boolean; maskIp: string; maxTicketChars: number };
+  /** `connectTimeoutMs`: jak dlouho `/connect` čeká na jeden node, než zkusí další (PROTOCOL §8.3). */
+  relay: { enabled: boolean; maskIp: string; maxTicketChars: number; connectTimeoutMs: number };
 
   score: {
     ref: { cpuHps: number; ramMb: number; storageGb: number; bandwidthMbps: number };
@@ -127,7 +128,7 @@ const base: Config = {
 
   routing: { nearKm: 3000 },
 
-  relay: { enabled: true, maskIp: "2a06:98c0:3600::103", maxTicketChars: 512 },
+  relay: { enabled: true, maskIp: "2a06:98c0:3600::103", maxTicketChars: 512, connectTimeoutMs: 5000 },
 
   score: {
     ref: { cpuHps: 2_000_000, ramMb: 2, storageGb: 0.0078125, bandwidthMbps: 10 },
@@ -256,6 +257,7 @@ function validate(c: Config): void {
   if (c.heartbeatTimeoutS < c.heartbeatIntervalS) throw new Error("config heartbeatTimeoutS < heartbeatIntervalS");
   if (c.quorum > c.r || c.quorum < 1) throw new Error("config quorum must be in [1, r]");
   if (c.routeNodes < 1) throw new Error("config routeNodes must be >= 1");
+  pos(c.relay.connectTimeoutMs, "relay.connectTimeoutMs");
   if (c.challenges.cpu.iters % c.challenges.cpu.every !== 0) throw new Error("config cpu.iters must be a multiple of cpu.every");
   for (const t of [c.challenges.space.ram, c.challenges.space.storage]) {
     for (const l of [t.minLeaves, t.maxLeaves]) {

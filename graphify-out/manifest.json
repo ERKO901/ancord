@@ -1,8 +1,8 @@
 {
   "ARCHITECTURE.md": {
-    "mtime": 1797585589.9993093,
-    "seen": 1797585666.7281647,
-    "ast_hash": "3ef31a26fe72a32244616ca278718009",
+    "mtime": 1797589315.7876494,
+    "seen": 1797589449.054325,
+    "ast_hash": "d43e6375dae2c6481b679dd1999ab4b9",
     "semantic_hash": ""
   },
   "CLAUDE.md": {
@@ -138,9 +138,9 @@
     "semantic_hash": ""
   },
   "worker/src/config.ts": {
-    "mtime": 1797584629.0848327,
-    "seen": 1797585103.1902962,
-    "ast_hash": "a534c49152fc19ebdfb42bb20ce5a890",
+    "mtime": 1797589338.246157,
+    "seen": 1797589449.0543036,
+    "ast_hash": "13ff2bf0fe25a0349476057fff8e9308",
     "semantic_hash": ""
   },
   "worker/src/crypto.ts": {
@@ -186,9 +186,9 @@
     "semantic_hash": ""
   },
   "worker/src/index.ts": {
-    "mtime": 1797585391.4564564,
-    "seen": 1797585450.4041474,
-    "ast_hash": "83ec49eed866521b841d0fddb5d9a985",
+    "mtime": 1797589366.214878,
+    "seen": 1797589449.0543084,
+    "ast_hash": "9075ebd528d71df038d9f4394715de17",
     "semantic_hash": ""
   },
   "worker/src/limiter.ts": {
@@ -312,8 +312,8 @@
     "semantic_hash": ""
   },
   "worker/test/routing.test.ts": {
-    "mtime": 1797585391.4565542,
-    "seen": 1797585450.4041598,
+    "mtime": 1797589427.5912242,
+    "seen": 1797589449.054321,
     "ast_hash": "f862cd33588bba43d98c1711060e5e16",
     "semantic_hash": ""
   },
@@ -348,15 +348,15 @@
     "semantic_hash": ""
   },
   "spec/PROTOCOL.md": {
-    "mtime": 1797585448.308459,
-    "seen": 1797585450.404168,
-    "ast_hash": "481f2028f0f3be707122f90538263079",
+    "mtime": 1797589311.7328951,
+    "seen": 1797589449.0543299,
+    "ast_hash": "aad59cfe7934988e7aed6df9652dc693",
     "semantic_hash": ""
   },
   "spec/THREAT_MODEL.md": {
-    "mtime": 1797585448.3081002,
-    "seen": 1797585450.4041681,
-    "ast_hash": "59c470f98b71b3905a243a75552cfd39",
+    "mtime": 1797585931.0746536,
+    "seen": 1797585932.1714025,
+    "ast_hash": "27047794e270ae64c47f771a4f1aef97",
     "semantic_hash": ""
   },
   "worker/README.md": {
@@ -1572,15 +1572,15 @@
     "semantic_hash": ""
   },
   "worker/src/relay.ts": {
-    "mtime": 1797584676.2355561,
-    "seen": 1797585103.190307,
-    "ast_hash": "3c2ae438721a5fc1c1a7a04eb5003965",
+    "mtime": 1797589353.6341226,
+    "seen": 1797589449.0543163,
+    "ast_hash": "1ace14562dcc1b7fe21eda559ba14023",
     "semantic_hash": ""
   },
   "worker/test/relay.test.ts": {
-    "mtime": 1797584676.240166,
-    "seen": 1797585103.1903112,
-    "ast_hash": "42250aab8f33f8b8ac16ee1b792dccb1",
+    "mtime": 1797589387.37426,
+    "seen": 1797589449.0543206,
+    "ast_hash": "e705d4913c86cf392c002c9dc837ee70",
     "semantic_hash": ""
   },
   ".github/workflows/release-node.yml": {
@@ -1596,9 +1596,9 @@
     "semantic_hash": ""
   },
   "client/ANONYMITA.md": {
-    "mtime": 1797585585.4444413,
-    "seen": 1797585666.7281666,
-    "ast_hash": "f584a3e0ee15d7b6817a0a2c5af6d2f0",
+    "mtime": 1797589333.7797735,
+    "seen": 1797589449.0543268,
+    "ast_hash": "9b6f2995c471589868d65477eecbd5c4",
     "semantic_hash": ""
   }
 }

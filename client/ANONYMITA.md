@@ -1,14 +1,14 @@
 # Anonymita: co je potřeba dodělat v klientu
 
-**Stav (2026-12-18):** server je hotový: Worker má relay `/relay/<node_id>` a `/route?exclude=`, node zahazuje IP hlavičky. **Klient zatím nic z toho nepoužívá.** Pořád se připojuje přímo na `wss://node-<id>/client` a všechno posílá jedním spojením, takže operátor gateway nodu dál vidí IP uživatele, jeho adresu i všechny jeho konverzace. Dokud se neudělá aspoň bod 1, serverová změna nic nechrání.
+**Stav (2026-12-18):** server je hotový: Worker má `/connect` (výběr nodu, failover a relay jedním požadavkem), relay `/relay/<node_id>` a `/route?exclude=`, node zahazuje IP hlavičky. **Klient zatím nic z toho nepoužívá.** Pořád se připojuje přímo na `wss://node-<id>/client` a všechno posílá jedním spojením, takže operátor gateway nodu dál vidí IP uživatele, jeho adresu i všechny jeho konverzace. Dokud se neudělá aspoň bod 1, serverová změna nic nechrání.
 
-Týká se jen klientského kódu: jádra `node/crates/ancord-core` (síť a `online`), CLI `node/crates/ancord-cli` a aplikace `client/src-tauri` (desktop i Android). Milník D9 (`ARCHITECTURE.md` §13.14). Pozadí: `ARCHITECTURE.md` §4, `spec/PROTOCOL.md` §8 a §8.2, `spec/THREAT_MODEL.md` §6.
+Týká se jen klientského kódu: jádra `node/crates/ancord-core` (síť a `online`), CLI `node/crates/ancord-cli` a aplikace `client/src-tauri` (desktop i Android). Milník D9 (`ARCHITECTURE.md` §13.14). Pozadí: `ARCHITECTURE.md` §4, `spec/PROTOCOL.md` §8, §8.2 a §8.3, `spec/THREAT_MODEL.md` §6.
 
 ## Co dodělat (přehled)
 
 **1. Relay: povinné, nejdřív** (§1)
-- [ ] `ancord-core::net`: `relay_url()`, výčet `Transport { Relay, Direct }` místo `url_for` v `connect_any`, `default_url` → `direct_url` (jen vývoj)
-- [ ] rozlišit chyby relay `401` / `502` / `426` / `404` (nový `/route`, další node, nezkoušet znovu)
+- [ ] `ancord-core::net`: `connect_url()` a `connect_via_worker()` (`/connect`, ticket z hlaviček odpovědi), výčet `Transport { Relay, Direct }` místo `url_for` v `connect_any`, `default_url` → `direct_url` (jen vývoj)
+- [ ] rozlišit chyby `/connect` `502` / `503` / `426` / `404` a selhání kanálu (znovu s odstupem, znovu s `exclude`, nezkoušet znovu)
 - [ ] `client/src-tauri/src/net.rs`: `NetConfig.transport`, release jen relay, `build.rs` odmítne release s `ANCORD_NODE_URL`
 - [ ] `ConnectionIssue::RelayRejected` v `classify`
 - [ ] `e2e.rs` přes relay (`wrangler dev`) místo lokálního forwardu
@@ -21,7 +21,7 @@ Týká se jen klientského kódu: jádra `node/crates/ancord-core` (síť a `onl
 - [ ] rozdělit podle kompartmentu `keepalives()`, `message_status`, odesílací frontu
 - [ ] `client/src-tauri/src/net.rs`: místo jedné síťové úlohy jedno spojení na kompartment, stav ratchetu dál vlastní jediná úloha
 - [ ] `conversations_per_link` (desktop 1, Android 4), stálé náhodné skupiny uložené v úložišti, volba v nastavení
-- [ ] každý kompartment vlastní `ek` a `/route` s `exclude=` (mimo Tor), paměť „kompartment → node“
+- [ ] každý kompartment vlastní `ek` a `/connect` s `exclude=` (mimo Tor), paměť „kompartment → node“
 - [ ] náhodné prodlevy: připojování 0–3 s, nový mailbox 30 s – 5 min, ping 25 s ± 5 s, vlastní backoff na kompartment
 - [ ] `sync_once` (Android) s kompartmenty v limitu
 - [ ] testy a kritéria z §2.5
@@ -55,31 +55,34 @@ Cíl: **žádný node nezná IP uživatele a žádný jednotlivý node nemá adr
 ## 1. Relay místo přímého připojení (povinné, první krok)
 
 ### 1.1 `ancord-core::net`
-- Nová funkce `relay_url(worker: &str, node: &RouteNode) -> String`, která vrací `wss://<host Workeru>/relay/<node_id>?t=<url-encoded ticket>`. `https://` v URL Workeru převede na `wss://` a `http://` (jen vývoj) na `ws://`. Ticket se kóduje procentově: base64url a tečka jsou bezpečné, ale nespoléhat na to.
+- Klient se připojuje **jedním požadavkem** `wss://<host Workeru>/connect?ek=<ek>[&exclude=…]` (PROTOCOL §8.3). Worker vybere node, při nedostupnosti sám zkusí další a vrátí `101` s hlavičkami `x-ancord-node-id` a `x-ancord-ticket`. Samostatný `/route` ani výběr z trasy klient nepotřebuje.
+- Nová funkce `connect_url(worker: &str, ek: &str, exclude: &[String]) -> String`. `https://` v URL Workeru převede na `wss://` a `http://` (jen vývoj) na `ws://`; parametry se kódují procentově.
+- Po upgradu klient přečte obě hlavičky (`tokio_tungstenite::connect_async` vrací `Response` s hlavičkami) a **dřív, než cokoli pošle**, ověří ticket připnutým klíčem Workeru proti `x-ancord-node-id` a svému `ek`. Chybí-li hlavička nebo ticket neprojde, spojení zavře. Pak `admit` stejně jako dnes, včetně kontroly, že `hello.node_id` je `nid` ticketu.
+- Dvoukroková varianta `/route` + `relay_url(worker, node)` = `wss://<host Workeru>/relay/<node_id>?t=<ticket>` zůstává jako záloha pro případ, že by Cloudflare vlastní hlavičky `101` zahazoval (`ARCHITECTURE.md` §9 bod 1e), a pro CLI.
 - `connect_any` dostane místo closure `url_for(&hostname)` výčet:
   ```rust
   pub enum Transport {
-      /// Výchozí a v release jediný: relay Workeru (PROTOCOL §8.2).
+      /// Výchozí a v release jediný: `/connect` přes Worker (PROTOCOL §8.3).
       Relay { worker: String },
       /// Jen vývoj a testy: přímé `wss://<hostname>/client` nebo šablona s `{hostname}`.
       Direct { template: Option<String> },
   }
   ```
   `admit` zůstává beze změny. Ověření ticketu připnutým klíčem Workeru, ověření identity nodu (`npk` ↔ `node_id`, podpis přepisu) a šifrovaný `auth` platí stejně, relay je pro kanál průhledný. **Žádnou kontrolu kvůli relay nevypouštět.** Relay je Cloudflare, tedy strana, proti které kanál §14.1 chrání.
-- Chyby relay: `401` z upgradu znamená neplatný nebo prošlý ticket, klient udělá nový `/route` s novým `ek`. `502` znamená, že node nejde spojit, klient zkusí další node z trasy. `426` a `404` jsou chyba klienta nebo vypnutý relay a nezkoušet je dokola. `tokio_tungstenite` vrací stav v `Error::Http(response)`, je potřeba ho rozlišit a nepřevádět na text.
+- Chyby `/connect`: `502` znamená, že Worker nespojil žádný node (failover už proběhl), klient zkusí znovu s odstupem. `503` je síť bez živých nodů, také s odstupem. `426` a `404` jsou chyba klienta nebo vypnutý relay a nezkoušet je dokola. Když po `101` selže kanál nebo `auth`, klient zavolá `/connect` znovu s novým `ek` a `exclude=<ten node>`. (U dvoukrokové varianty: `401` = nový `/route`, `502` = další node z trasy.) `tokio_tungstenite` vrací stav v `Error::Http(response)`, je potřeba ho rozlišit a nepřevádět na text.
 - `default_url` přejmenovat na `direct_url` a označit, že je jen pro vývoj.
 
 ### 1.2 Aplikace (`client/src-tauri/src/net.rs`)
 - `NetConfig::node_url` nahradit `transport: Transport`. **Release build smí jen `Transport::Relay`.** `ANCORD_NODE_URL` se v release ignoruje stejně jako ostatní proměnné prostředí, a pokud je vypálená při buildu, build selže (`build.rs`: `ANCORD_NODE_URL` + `--release` = chyba). Jinak hrozí, že se omylem vydá APK, které posílá IP operátorům.
 - `e2e.rs` používá `node_url` s lokálním forwardem. Přejít na `Transport::Relay { worker: "http://127.0.0.1:<wport>" }`: relay v `wrangler dev` funguje (ověřeno, `PROOF_ORIGIN` určuje, kam relay jde). E2E pak testuje stejnou cestu jako produkce.
-- `classify` (`ConnectionIssue`): přidat `RelayRejected` pro `401`/`426` a `502` mapovat na stávající „node nedostupný“.
+- `classify` (`ConnectionIssue`): přidat `RelayRejected` pro `401`/`426` a chybějící nebo neplatný ticket v odpovědi, `502` mapovat na stávající „node nedostupný“.
 
 ### 1.3 CLI (`ancord-cli`)
 - Výchozí je relay. `--via <šablona>` zůstává jen pro testy nodu (`tests/`, `dev/local.sh`) a při použití vypíše varování na stderr: „přímé připojení: operátor nodu uvidí vaši IP“.
 - E2E test B1–B3 (`node/tests`) má vést aspoň jednu konverzaci přes relay, aby se relay testoval i proti skutečnému nodu.
 
 ### 1.4 Kritérium přijetí
-- Test v `ancord-core` (bez sítě): `relay_url` pro `https`, `http`, ticket se speciálními znaky a URL Workeru s koncovým `/`.
+- Test v `ancord-core` (bez sítě): `connect_url` a `relay_url` pro `https`, `http`, speciální znaky a URL Workeru s koncovým `/`; odmítnutí odpovědi bez ticketu, s ticketem pro jiný node nebo jiný `ek`.
 - E2E (lokálně, `wrangler dev` + 3 nody): dva klienti si vymění zprávy jen přes relay. Kontrola: nody nedostaly žádné spojení na `/client` jinak než od Workeru. Ověřit tak, že `dev/local-forward.py` v testu zapisuje `user-agent` příchozích spojení na `/client` a všechna mají `ancord-relay/1`.
 - Release build s `ANCORD_NODE_URL` neprojde.
 - `grep` v release binárce: žádná šablona `wss://{hostname}`.
@@ -121,7 +124,7 @@ Spojení na konverzaci je nejsilnější varianta, ale stojí jedno WSS na konve
 Dvě konverzace ve stejné skupině gateway spojí (stejný uživatel), ale s adresou je nespojí. Uživatel to má vidět v nastavení („Úroveň soukromí: maximální = spojení na konverzaci“).
 
 ### 2.4 Výběr nodu a časování
-- Každý kompartment volá `/route` s **novým `ek`** a parametrem `exclude=<node_id,…>` (PROTOCOL §8) se seznamem nodů, na kterých už má jiné kompartmenty. Worker pak vrátí nejbližší jiné nody. Bez `exclude` by `/route` kvůli výběru podle vzdálenosti vracel stále stejné nody. Pozor: Worker (Cloudflare) tím vidí, že spojení patří k sobě, ale to vidí už podle IP (mimo Tor). V režimu Tor proto `exclude` neposílat a různost nodů hlídat jen v klientu (kolizi přijmout nebo zkusit `/route` znovu). Ticket je vázaný na `ek`, takže tickety nejdou sdílet a Worker nemá nic, čím by spojení jednoho klienta svázal (kromě IP, což je Cloudflare, viz bod 3).
+- Každý kompartment volá `/connect` s **novým `ek`** a parametrem `exclude=<node_id,…>` (PROTOCOL §8, §8.3) se seznamem nodů, na kterých už má jiné kompartmenty. Worker pak vrátí nejbližší jiné nody. Bez `exclude` by Worker kvůli výběru podle vzdálenosti vracel stále stejné nody. Pozor: Worker (Cloudflare) tím vidí, že spojení patří k sobě, ale to vidí už podle IP (mimo Tor). V režimu Tor proto `exclude` neposílat a různost nodů hlídat jen v klientu (kolizi přijmout nebo zkusit `/route` znovu). Ticket je vázaný na `ek`, takže tickety nejdou sdílet a Worker nemá nic, čím by spojení jednoho klienta svázal (kromě IP, což je Cloudflare, viz bod 3).
 - Klient si pamatuje, na kterém nodu je který kompartment. Z trasy přednostně vybírá node, na kterém nemá jiný kompartment. V malé síti to nemusí jít a pak přijme kolizi. Kompartment profilu a kompartment konverzace na stejném nodu jsou nejhorší kombinace, té se vyhnout vždy, když to síť umožňuje. Jde o snahu, ne o záruku.
 - **Časová korelace.** Kompartmenty se nepřipojují ani neodpojují současně. Po startu, po wake i po výpadku sítě se připojují v náhodném pořadí s náhodnou prodlevou 0–3 s mezi sebou (na pozadí kratší, ať se vejde do limitu). Typing a odpověď se do jiného kompartmentu neposílají, každá konverzace má vlastní, takže tohle platí samo.
 - **Nová konverzace se nepřihlašuje hned.** Po `start` v jednorázovém spojení a po přijetí obálky v kompartmentu profilu počkat náhodně 30 s až 5 min (na pozadí do dalšího probuzení), než se nový mailbox přihlásí v kompartmentu konverzace. Jinak gateway profilu („pk má nový kontakt v čase T“) a gateway konverzace („nový mailbox v T+ε“) spojí obě události. Zprávy mezitím čekají na anchorech, nic se neztratí.

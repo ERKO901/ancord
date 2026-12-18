@@ -235,6 +235,19 @@ Klient se připojí přes relay Workeru `wss://<worker>/relay/<node_id>?t=<ticke
 
 Klient s chybou `401` požádá o nový `/route` a s `502` zkusí další node z trasy. Ticket z jedné trasy patří vždy k jednomu `ek`, takže klient, který otevírá oddělená spojení (`client/ANONYMITA.md`), volá `/route` pro každé spojení s novým `ek`.
 
+### 8.3 Spojení jedním požadavkem (`/connect`)
+
+`GET /connect?ek=<b64u, 32 B>&exclude=<node_id>,…` na Workeru, s WebSocket upgrade. Spojí `/route` a relay do jednoho požadavku: node vybere Worker a klient nedělá další round-trip. **Je to výchozí cesta klienta**; `/route` + `/relay/<node_id>` zůstávají pro CLI, ladění a nody.
+
+1. Worker odmítne požadavek, když je relay vypnutý (`404`), bez upgrade (`426`) a s neplatným `ek` nebo `exclude` (`400`, stejná pravidla jako §8). Bez snapshotu nebo s málo živými nody vrací stejné `503` jako `/route`.
+2. Worker vybere `route_nodes` nodů stejně jako `/route` (včetně `exclude`) a zkouší je v tomto pořadí. Na každý node pošle stejný nový požadavek jako relay v §8.2 (bod 2) a čeká nejvýše `relay.connect_timeout_ms` (výchozí 5000). Node, který neodpoví `101`, přeskočí. Failover tak dělá Worker, ne klient.
+3. Při prvním úspěchu Worker vystaví ticket pro ten node a `ek` (§8) a vrátí `101` se socketem nodu, bez hlaviček nodu, jen s `x-ancord-node-id: <node_id>`, `x-ancord-ticket: <ticket>` a `cache-control: no-store`. Ticket tak není v URL požadavku ani v logech WAF.
+4. Když neuspěje žádný node, `502 upstream`.
+
+Klient **než cokoli pošle**, ověří ticket z hlavičky připnutým klíčem Workeru (podpis, `nid` = `x-ancord-node-id`, `ek` je jeho klíč, `exp`) a v `hello` nodu zkontroluje, že `node_id` je `nid` ticketu. Dál pokračuje admission podle §8.1 (bod 2 a dál), včetně ověření identity nodu v kanálu §14.1. Chybějící nebo neplatný ticket v odpovědi znamená zavřít spojení a nic neposlat. Když kanál nebo `auth` na tomto nodu selže, klient zavolá `/connect` znovu s `exclude=<ten node>`. Při `502` zkusí znovu s odstupem, při `426`/`404` to nezkouší dokola.
+
+Bezpečnostně je `/connect` rovnocenný `/route` + relay: Worker vidí totéž (IP klienta a vybrané nody), node totéž (maskovací adresu), a výběr nodu je na Workeru v obou případech.
+
 Volba nodů: viz `worker/` (power-of-two-choices nad váženým výběrem filtrovaným podle vzdálenosti klienta z `request.cf`). Klienti na pořadí nemají spoléhat nad rámec „první je preferovaný“.
 
 ## 9. Challenge protokoly
