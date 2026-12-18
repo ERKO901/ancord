@@ -1,8 +1,8 @@
 {
   "ARCHITECTURE.md": {
-    "mtime": 1797585448.307898,
-    "seen": 1797585450.4041634,
-    "ast_hash": "206648943b7ae16e1d51d60718a49629",
+    "mtime": 1797585589.9993093,
+    "seen": 1797585666.7281647,
+    "ast_hash": "3ef31a26fe72a32244616ca278718009",
     "semantic_hash": ""
   },
   "CLAUDE.md": {
@@ -360,9 +360,9 @@
     "semantic_hash": ""
   },
   "worker/README.md": {
-    "mtime": 1797585086.5770385,
-    "seen": 1797585103.1903214,
-    "ast_hash": "e4177199acc9b9358add9cf0c56d8beb",
+    "mtime": 1797585593.1297913,
+    "seen": 1797585666.728171,
+    "ast_hash": "d62aaf04a83a0f30a15bb8cff6e25277",
     "semantic_hash": ""
   },
   "node/crates/ancord-cli/src/lib.rs": {
@@ -1596,9 +1596,9 @@
     "semantic_hash": ""
   },
   "client/ANONYMITA.md": {
-    "mtime": 1797585448.3082256,
-    "seen": 1797585450.4041648,
-    "ast_hash": "1af2883dd99261e61def8d7dce4970f0",
+    "mtime": 1797585585.4444413,
+    "seen": 1797585666.7281666,
+    "ast_hash": "f584a3e0ee15d7b6817a0a2c5af6d2f0",
     "semantic_hash": ""
   }
 }
