@@ -7,7 +7,7 @@ Decentralizovaná síť pro E2E šifrované zprávy. Nody provozuje kdokoli, nik
 ## 1. Cíle a hranice
 
 - **Otevřená síť**: nody může spustit kdokoli. Důvěra vzniká z měření, stáří a reputace, ne z identity operátora.
-- **Cloudflare mimo data plane**: Worker klientovi jen jednou řekne, na který node se připojit. Pak klient komunikuje výhradně s nodem.
+- **Worker do data plane nevidí**: Worker klientovi řekne, na který node se připojit, a jeho spojení pak jen slepě přepošle (relay, §4), aby operátor nodu nedostal IP klienta. Obsah je šifrovaný kanálem mezi klientem a nodem (§6.2), Worker ho nečte ani neukládá a do doručování zpráv nevstupuje.
 - **Skrytí IP**: nody jsou za Cloudflare subdoménou (IP nodu zná jen Cloudflare). Node nikdy nedostane IP uživatele.
 - **Bezpečnost před pohodlím**: node vidí jen ciphertext pod blinded identifikátory.
 - **Implementace**: nody a CLI klient v Rustu, Worker v TypeScriptu, grafický klient pro Android a desktop v Tauri 2 s jádrem v Rustu a UI v TypeScriptu (sekce 13).
@@ -39,13 +39,13 @@ Klient ─(1) /route─►│  API, tickety  ◄───► registr, skóre, lo
    │                └──────┬─────────────────────────────────────────────────┘
    │(2) top-3 nody + ticket│ Tunnel + DNS node-<id>.<doména>
    │                       ▼
-   └─(3) WSS + ticket─► Node A ◄── podepsané requesty ──► Node B, Node C
+   └─(3) relay+ticket─► Node A ◄── podepsané requesty ──► Node B, Node C
                          (cloudflared, Rust)             (anchory mailboxu)
 ```
 
 Tok:
 1. Klient zavolá `GET /route`. Worker přečte routing snapshot z KV a vrátí 3 nody s podepsaným ticketem.
-2. Klient se připojí na první node přes WSS (Cloudflare Tunnel) a předloží ticket.
+2. Klient se připojí na první node přes relay Workeru (`wss://<worker>/relay/<node_id>`, §4), který spojení bez hlaviček klienta přepošle přes Cloudflare Tunnel na node, a předloží ticket v šifrovaném kanálu.
 3. Node (gateway) spočítá anchory mailboxu příjemce a oznámí jim, že je mailbox online u něj (presence). Odesílatelův node zprávu uloží na anchory, ti ji online příjemci okamžitě přepošlou na jeho gateway. Pokud příjemce online není, zpráva čeká na anchorech a anchor požádá Worker o push (viz 6.3).
 
 ## 4. Skrytí IP
@@ -57,15 +57,30 @@ Tok:
 - Hostname vlastníme my, takže odpadá `rejectUnauthorized: false` a důkaz kontroly endpointu je jednoduchý (viz 5.1).
 
 ### Uživatelé
-Cloudflare k požadavku přidává `CF-Connecting-IP`, `X-Forwarded-For`, `True-Client-IP` a podobné hlavičky. Operátor nodu by je viděl, proto:
-- **Varianta A (doporučená)**: Transform Rule odstraňující hlavičky s IP návštěvníka, **omezená výrazem na hostname `node-*.<doména>`**. Managed transform „Remove visitor IP headers“ platí pro celou zónu, takže na sdílené (firemní) zóně by změnil chování ostatních služeb a nepoužívá se. Žádný Worker v data plane, nejlevnější a nejrychlejší. **Změřeno v C3: pravidlo IP neskryje.** Odstraní jen hlavičky podvržené klientem; `cf-connecting-ip` a `x-forwarded-for` (od `cloudflared`) s reálnou IP na origin dorazí vždy (sekce 9, bod 1). Varianta A tedy stačí jen pro vlastní nody.
-- **Varianta B**: gateway Worker před nodem, který hlavičky sestaví sám. Největší kontrola, ale Worker je v data plane, přidává latenci a účtuje se.
+Cloudflare k požadavku na origin přidává `cf-connecting-ip` a `cloudflared` z ní skládá `x-forwarded-for`. Měření C3 (§9 bod 1) ukázalo, že pravidlem v zóně se odstranit nedají, takže klient připojený přímo na `node-<id>.<doména>` prozradí svou IP operátorovi nodu. Proto:
+- **Relay Workeru (rozhodnuto, `spec/PROTOCOL.md` §8.2).** Klient se nepřipojuje na hostname nodu, ale na `wss://<worker>/relay/<node_id>?t=<ticket>`. Worker ověří ticket (vydal ho on, pro tento node, neprošlý), sestaví **úplně nový** požadavek na `https://node-<id>.<doména>/client` jen s hlavičkami `upgrade`, `x-real-ip: <maskovací adresa>` a pevným `user-agent` a vrátí klientovi socket nodu. U subrequestu do stejné zóny Cloudflare odvozuje `cf-connecting-ip` z `x-real-ip`, kterou Worker smí přepsat, takže node dostane jen maskovací adresu (výchozí `2a06:98c0:3600::103`, adresa, kterou Cloudflare sám používá u Worker subrequestů mezi zónami). Z požadavku klienta se nepřenáší nic: IP, jazyk, user-agent, cookies ani ticket v URL. Cíl je odvozený z `node_id` v podepsaném ticketu, relay tedy nejde zneužít jako otevřenou proxy.
+- Relay sám nic neloguje a Worker má vypnuté invocation logs (`wrangler.jsonc`). Cloudflare a kdokoli s přístupem k účtu ale IP a URL požadavků vidí dál: zónová analytika, Security Events a WAF logy (včetně `?t=` s ticketem), `wrangler tail` a případný Logpush. Proto Logpush ani real-time logy Workeru nezapínat a přístup k účtu držet úzký. Obsah spojení Worker nevidí: kanál §6.2 je šifrovaný mezi klientem a nodem a identitu nodu klient ověřuje podpisem, takže relay node nepodvrhne ani provoz nepřečte. Které nody klient dostane, ale určuje Worker (důvěra v routing, `spec/THREAT_MODEL.md` §1).
+- **Obrana do hloubky na nodu.** Node všechny hlavičky `cf-*`, `x-forwarded-*`, `x-real-ip`, `true-client-ip`, `forwarded`, `via`, `user-agent` a `accept-language` zahodí dřív, než request dojde k handleru. Proti škodlivému operátorovi to nepomůže (hlavičky má v `cloudflared` dřív), ale poctivý node tak IP neudrží ani omylem v logu, kdyby klient relay obešel.
+- Transform Rule `ancord_strip_visitor_ip` (původní varianta A) zůstává jen jako ochrana proti hlavičkám podvrženým klientem. IP sama neskryje.
 - Ticket je vázaný na ephemeral klíč klienta, ne na IP.
 
+**[ověřit]** ve fázi C (§9 bod 1): že `cf-connecting-ip`, `cf-connecting-ipv6` a `x-forwarded-for` na originu nodu nesou opravdu maskovací adresu, a co nesou `cf-ipcountry`, `cf-ray` a hlavičky polohy (`cf-ipcity`, `cf-iplatitude`, `cf-iplongitude`, `cf-region*`, `cf-postal-code`, `cf-timezone`). Dokumentace Cloudflare popisuje přepis jen u `cf-connecting-ip`. Subrequest do stejné zóny může zemi a polohu zdědit od klienta, a managed transform „Add visitor location headers“ zapnutý kdykoli na sdílené zóně by je přidal. **Dokud se to nezměří, počítat s tím, že node může znát zemi klienta.** Pokud se ukáže, že poloha prosakuje, nebo že Cloudflare `x-real-ip` nerespektuje, relay se přesune do samostatné zóny (vlastní doména jen pro Worker). U subrequestu mezi zónami Cloudflare `cf-connecting-ip` nastaví vždy na adresu Workeru a geografii od klienta nepřenáší, takže to je robustnější varianta. Kvůli sdílené firemní zóně je ji vhodné zvážit hned (rozhodne uživatel, vyžaduje doménu a změnu v Cloudflare).
+
+### Metadata a anonymita vůči nodům
+Skrytí IP nestačí. Gateway vidí v kanálu, které `mailbox_id` klient odebírá a kam píše, a kdyby klient přes stejné spojení zveřejnil profil nebo odebíral schránku, spojí adresu `pk` s mailboxy všech konverzací. Spolupracující nody (gateway jednoho uživatele a anchory jeho mailboxů) by z toho skládaly sociální graf. Anonymitu proto zajišťují vrstvy:
+1. **Relay** (výše): žádný node nezná IP klienta. Implementováno ve Workeru.
+2. **Oddělená spojení (kompartmenty) v klientovi**: profil a schránka jdou jedním spojením, každá konverzace (nebo malá náhodná skupina konverzací) jiným spojením s vlastním ephemeral klíčem, vlastním `/route` a podle možnosti jiným nodem. Vyhledání cizího profilu jde jednorázovým spojením. Žádný node tak nevidí adresu a konverzace pohromadě a spojení nelze svázat ani podle IP (všechna mají maskovací adresu relay). Podrobně `client/ANONYMITA.md`.
+3. **Volitelný režim Tor v klientu**: relay schová IP před nody, ne před Cloudflare a Workerem. Kdo potřebuje skrýt IP i před nimi, zapne v klientu Tor (`arti`); Worker pro `/route`, `/relay`, `/directory` a `/push/register` nesmí na Tor uplatňovat challenge (fáze C, WAF).
+4. **Push**: každý `push_id` se registruje zvlášť, v náhodném pořadí a s rozestupy, s UnifiedPush s vlastním endpointem na mailbox. Se sdíleným FCM tokenem Worker (= Cloudflare) `push_id` jednoho zařízení spojit umí; to je zbytkové riziko FCM (`spec/THREAT_MODEL.md` §3).
+
 ### Důsledky
-- IP uživatele zná Cloudflare a (podle měření C3) i operátor nodu, ke kterému se klient připojí. Pro otevřenou síť je nutné rozhodnout o variantě B (sekce 9, bod 1).
+- IP uživatele zná Cloudflare (a tedy Worker), nody ne. Před Cloudflare ji skryje jen režim Tor v klientu.
+- Node vidí místo IP maskovací adresu, colo Cloudflare v `cf-ray` (zhruba region klienta, stejnou informaci dává volba nejbližších nodů v `/route`), časování spojení a do změření možná i zemi klienta (`cf-ipcountry`, viz [ověřit] výše).
+- Ochrana platí jen pro klienty, kteří relay používají (milník D9, `client/ANONYMITA.md`). Klient do D6 včetně připojuje přímo, takže dokud D9 nevyjde, operátor gateway IP vidí.
+- Relay nemá vlastní limit na ticket (ticket jde u Workeru použít víckrát do `exp`, jednorázovost hlídá node). Proti zahlcení pomáhá WAF rate limit na `/relay/*` ve fázi C.
+- Klient musí relay používat vždy, přímé připojení na `node-<id>` je jen pro vývoj (`client/ANONYMITA.md`). Node přímé klienty neodmítá: proti škodlivému operátorovi by to nepomohlo, IP by k němu dorazila už v požadavku.
 - Měření (bandwidth, RTT, witnessy) probíhá přes Cloudflare, měří se tedy to, co dostane klient.
-- **[ověřit]** limity počtu Tunnelů a DNS záznamů na účet, podmínky Cloudflare pro WebSocket provoz, případně sdílený tunnel s routingem podle hostname.
+- **[ověřit]** limity počtu Tunnelů a DNS záznamů na účet, podmínky Cloudflare pro WebSocket provoz, případně sdílený tunnel s routingem podle hostname, cena a limity WebSocketu proxovaného Workerem (§9 bod 1).
 
 ### Node bez veřejné IP
 - Node nevyžaduje veřejnou IP ani otevřený port. Jediný požadavek je odchozí spojení na Cloudflare (`cloudflared` si ho otevře sám). Funguje za NAT i CGNAT, takže node může běžet na domácím serveru, Raspberry Pi nebo VPS bez veřejné adresy.
@@ -207,7 +222,9 @@ Cena: operátor anchoru profilu vidí, že adresa `pk` existuje a kdy aktualizov
 | Node přeposílá challenge jinam | tvrdé deadliny v ms, memory-hard odvození, kontrola RTT |
 | Škodlivý node čte zprávy | E2E, blinded mailboxy, jen ciphertext |
 | Node zahazuje zprávy | replikace R=3 + kvorum, delivery challenge, skóre |
-| Operátor nodu zjišťuje IP uživatelů | Tunnel, odstranění IP hlaviček na zóně, ticket vázaný na ephemeral klíč |
+| Operátor nodu zjišťuje IP uživatelů | relay Workeru (node dostane jen maskovací adresu), Worker nic neloguje, node zahazuje IP hlavičky, ticket vázaný na ephemeral klíč (§4) |
+| Gateway spojí adresu uživatele s jeho konverzacemi | oddělená spojení klienta s vlastním ephemeral klíčem a nodem, profil a vyhledání profilu zvlášť (§4, `client/ANONYMITA.md`) |
+| Cloudflare a Worker znají IP uživatele | akceptované riziko; volitelný režim Tor v klientu (§4) |
 | Push spam | jen skutečný anchor, rate-limit, koalescence |
 | Replay a impersonace nodů | podepsané requesty, okno nonce, klíče z adresáře |
 | DoS na Worker | Cloudflare edge, KV cache, Turnstile, hashcash |
@@ -220,7 +237,7 @@ Cena: operátor anchoru profilu vidí, že adresa `pk` existuje a kdy aktualizov
 
 ## 9. Otevřené body
 
-1. Managed transform vs gateway Worker pro odstranění IP uživatele (včetně WebSocket).
+1. ~~Managed transform vs gateway Worker pro odstranění IP uživatele~~ rozhodnuto (2026-12-18): relay Workeru `GET /relay/<node_id>` (§4, `spec/PROTOCOL.md` §8.2), lokálně ověřeno (`wrangler dev` + node: přes relay dorazí `hello` nodu, neplatný ticket `401`). **[ověřit]** ve fázi C echo serverem za tunelem (stejně jako C3; node sám hlavičky zahazuje, takže ho měřit nelze): (a) `cf-connecting-ip` a `x-forwarded-for` nesou maskovací adresu, ne IP klienta; (b) co nese `cf-ipcountry` a `cf-ray`; (c) že se WebSocket po vrácení socketu neúčtuje jako doba běhu Workeru a jaké jsou limity spojení; (d) že Tor exit uzly projdou na `/route`, `/relay/*`, `/directory` a `/push/register` bez challenge. Když (a) neplatí, relay se přesune do samostatné zóny.
 2. Tunnel na node vs sdílený tunnel; limity účtu.
 3. ~~Parametry Proof of Space~~ vyřešeno měřením (níže): blok odkazuje na 4 dřívější bloky místo jednoho (`spec/PROTOCOL.md` §9.2), *k* = 16 otevření, tabulka `ram` 2^16–2^22 bloků (2–128 MiB), `storage` 2^18–2^26 (8 MiB – 2 GiB), deadline `ram` 150 ms a `storage` 1000 ms (`prod`, `open`). Důkaz je dolní mez s několikanásobnou tolerancí, ne přesné číslo. RAM od NVMe neodliší.
 4. Skutečná cena heartbeatů přes DO WebSocket.
@@ -239,7 +256,7 @@ Cena: operátor anchoru profilu vidí, že adresa `pk` existuje a kdy aktualizov
 17. Klient: souběžné založení konverzace. Když si dva uživatelé přidají adresu navzájem dřív, než jeden z nich zpracuje obálku druhého, vzniknou dvě různé konverzace: každá strana píše do své a obálku protistrany zahodí, protože s ní už konverzaci má (`online.rs`, stav ratchetu se nepřepisuje). Klient to zmírňuje tím, že po připojení nejdřív zpracuje schránku (`attach`) a teprve potom zakládá konverzace s novými kontakty. Řešení (deterministický výběr vítěze, např. menší `pk` iniciátora, a nahrazení dosud nepoužité konverzace) patří do `ancord-core` a spec §15.4. Do té doby `conversation_delete` maže jen historii zpráv, stav ratchetu zůstává, aby šlo s kontaktem dál psát.
 
 **Měření C3 (2026-10-29, 6 nodů v Dockeru za vlastními tunely, zóna Free, Worker `prod`):**
-- **Bod 1, IP uživatele:** změřeno echo serverem za tunelem nodu, u běžného GET i u WebSocket upgrade stejně. Transform Rule `ancord_strip_visitor_ip` funguje: hlavičky `x-forwarded-for`, `true-client-ip` a `x-real-ip` podvržené klientem na origin nedorazí. Skutečná IP uživatele ale na origin dorazí vždy, v `cf-connecting-ip` (Cloudflare ji pravidlem odstranit nedovolí) a v `x-forwarded-for`, kterou přidává až `cloudflared`. Dále dorazí `cf-ipcountry`. **Varianta A tedy IP před provozovatelem nodu neskryje**, jen před cizími hlavičkami. Node tyto hlavičky nečte ani neloguje. U vlastních (genesis) nodů je to přijatelné, pro otevřenou síť je potřeba gateway Worker (varianta B) nebo jiný transport. Rozhodnutí je otevřené.
+- **Bod 1, IP uživatele:** změřeno echo serverem za tunelem nodu, u běžného GET i u WebSocket upgrade stejně. Transform Rule `ancord_strip_visitor_ip` funguje: hlavičky `x-forwarded-for`, `true-client-ip` a `x-real-ip` podvržené klientem na origin nedorazí. Skutečná IP uživatele ale na origin dorazí vždy, v `cf-connecting-ip` (Cloudflare ji pravidlem odstranit nedovolí) a v `x-forwarded-for`, kterou přidává až `cloudflared`. Dále dorazí `cf-ipcountry`. **Varianta A tedy IP před provozovatelem nodu neskryje**, jen před cizími hlavičkami. Rozhodnuto: relay Workeru (bod 1, §4).
 - **Idle timeout WebSocketu** přes tunel: 125 s bez provozu, pak Cloudflare spojení zavře. Klient posílá ping po 25 s nečinnosti, node posílá Workeru keepalive každých 30 s (heartbeat `prod` 45 s), obojí je s rezervou.
 - **Bod 2, limity:** 6 tunelů (1 na node) a 6 DNS záznamů prošlo bez problému. Podle dokumentace Cloudflare má účet limit 1000 tunelů a zóna Free založená po 1. 9. 2024 limit 200 DNS záznamů (teď 25). Pro desítky nodů tunel na node stačí, sdílený tunel zatím není potřeba. Nezměřeno, převzato z dokumentace **[ověřit]** při růstu.
 - **Rozběh:** nový tunel začne Cloudflare směrovat po 1–2 minutách (mezitím `530`, node aktivaci opakuje sám). Node je v adresáři až od další epochy (`prod`: 300 s). Do té doby klient dostane `insufficient_nodes`. Po restartu nodu zůstávají staré konektory tunelu chvíli viditelné (8 místo 4), provoz to neovlivní.
@@ -523,7 +540,7 @@ UI nikdy nedostane nic, co není zobrazení. Kontrakt je definovaný jednou, v T
 - **Pozadí, Android**: Android síťová spojení v pozadí ruší. Spojení tedy zaniká s procesem, presence na anchorech vyprší a příchozí zpráva spustí wake push (13.8) → `sync_once`.
 - **Cache adresáře**: poslední podepsaný adresář nodů se drží v úložišti, takže při výpadku Workeru se klient připojí na dřív známé nody (§5.3).
 - **Offline odesílání**: `message_send` zprávu uloží lokálně jako `queued` a odešle, jakmile je spojení. Stav doručení se dotazuje na anchorech (§6.4).
-- Proxy a Tor: mimo rozsah. IP uživatele vidí Cloudflare (sekce 4 a 8), node ne (a podle měření C3 ji u otevřené sítě vidí provozovatel nodu v hlavičkách, bod 1 v sekci 9; klient na to nemá vliv).
+- **Anonymita sítě** (§4): klient se na nody připojuje výhradně přes relay Workeru, rozděluje odběry do oddělených spojení (kompartmentů) a volitelně jde přes Tor. Co přesně musí klient a `ancord-core` udělat, je v `client/ANONYMITA.md`.
 
 ### 13.8 Push (Android)
 
@@ -627,6 +644,7 @@ client/
 | **D6** Android | Prototyp `sync_once` bez Activity (13.10), Kotlin plugin: `FLAG_SECURE`, přístupnost a overlay, Keystore, IME a autofill, oznámení, skener QR, kontrola WebView. | Na emulátoru nebo zařízení: screenshot černý, náhled v přehledu aplikací prázdný, zprávy se posílají a přijímají, QR kontakt funguje. |
 | **D7** Push `up` (odloženo až po zkušebním provozu v produkci, 2026-10-30) | Spec §10 (`platform: up`), vektory, Worker (sender, SSRF guard, limit per hostitel, testy), UnifiedPush receiver, volitelné trvalé spojení. | Test: wake od skutečného anchora dorazí na falešný `up` endpoint, endpoint s IP literálem nebo `http` se odmítne, limit per hostitel drží. Na zařízení: offline příjemce dostane generické oznámení a po otevření zprávy. |
 | **D8** Vydání | Podepsané balíčky, reprodukovatelnost kde to jde, finální měření rozpočtu, `THREAT_MODEL.md` pro klienta, dokumentace. | Rozpočet z 13.11 splněn, nebo rozdíly zapsané v sekci 9 s důvodem. |
+| **D9** Anonymita | Relay Workeru jako jediný transport v release, kompartmenty (oddělená spojení pro profil, konverzace a jednorázové operace), push s endpointem na `push_id`, volitelný režim Tor (`arti`). Podrobně `client/ANONYMITA.md`. Serverová část (relay, §4) je hotová. | Kritéria v `client/ANONYMITA.md` §1.4, §2.5 a §3.2. |
 
 **Stav D3 (hotovo 2026-10-30).** `client/src-tauri/src/net.rs` drží jednu síťovou úlohu s `online::Online` (to je zatím `OnlineSession` z 13.4): `/route` s novým efemerním klíčem, `connect_any` s ověřením ticketu připnutým `WORKER_PUBKEY`, `attach`, potom rámce a pokyny z UI (`Flush`, `Typing`) v jedné smyčce, ping po 25 s, znovupřipojení s backoffem 1–60 s. Úloha je za běhu jediný vlastník stavu ratchetu; `Core` s ní sdílí jen stav pod zámkem, který se nedrží přes `await`, a při zámku v režimu s heslem ji zruší (stav je uložený před `ack` i před odesláním, takže zrušení nic neztratí). Perzistence (`Persist` v `core.rs`): přijatá zpráva se z historie `Session` zapíše do `messages` (`conv/ts_ms/id`) dřív, než `Online` pošle `ack`; záznam v `conversations` nese stav ratchetu bez historie. Odesílání: `message_send` uloží zprávu jako `queued` do `messages` a do fronty kontaktu, úloha ji odešle po připojení (`pending`) a dokud čeká, ptá se anchorů každé 2 s na `status` (`delivered`/`unknown`). Konverzace s novým kontaktem se zakládá po `attach`, aby se nejdřív zpracovaly obálky od protistrany (bod 17 v sekci 9). Kritérium splněno: E2E test `client/src-tauri/src/e2e.rs` (dva klienti, `dev/local.sh 3`) ověřuje frontu odesílatele bez sítě, živé zprávy a psaní oběma směry, stav doručení, offline příjemce (zpráva `pending`, po jeho připojení doručena) a že po opakovaném restartu (`attach` a `fetch` znovu) je každá zpráva v historii právě jednou. Výkon s reálnými daty (bod 12) se v tomto prostředí neměřil: stroj nemá WebKitGTK ani grafické prostředí, Rust běžel v kontejneru.
 
@@ -652,4 +670,4 @@ Zbývá udělat (pořadí podle závislostí):
 **D6: zkouška na reálném zařízení (2026-10-30).** Debug APK `arm64-v8a` (vypálený produkční Worker `ancord.melonet.cz` a jeho klíč, bez `ANCORD_NODE_URL`) na Pixelu 10 Pro s GrapheneOS přes USB a druhý klient na emulátoru API 36 (x86_64) na hostu. Zprávy mezi nimi putovaly přes produkční Worker a produkční nody, v obou směrech a podle uživatele všechny dorazily. Z logcatu: žádný pád, panic ani ANR, na emulátoru žádná chyba sítě. Skener QR na skutečné kameře funguje (potvrdil uživatel; oprávnění `CAMERA` udělené jednorázově, GrapheneOS po odchodu z aplikace oprávnění odebere a proces ukončí; není to chyba). Při vypnutém displeji (LTE) spojení padá (`os error 103`) a `/route` se opakuje s backoffem; to je očekávaný stav bez foreground služby, zprávy se doručí po dalším otevření. Klient při úspěchu nic nelogguje, doručení se z logu potvrdit nedá, jen z UI. Při buildu padal `tauri android build` na prázdném `client/src-tauri/target` vlastněném rootem (zbytek z Docker devboxu), po `rmdir` prošel. **Zbývá z D6:** foreground služba jako spouštěč `sync_once` a oznámení bez obsahu (bod 4), profil s heslem na pozadí, ověření okenních ochran na reálném zařízení (náhled v přehledu aplikací, `setAccessibilityDataSensitive`, `setContentSensitivity`, `setHideOverlayWindows`; bod 8 a 14 v §9), kontrola IME (Gboard nesmí nabízet učení, bod 6; build teď proběhl, chování neověřeno), minimální verze WebView (bod 5, neměřeno), StrongBox, souběh `sync_once` s aplikací na zařízení (bod 9). UnifiedPush je odložen na dobu po zkušebním provozu.
 
 ### 13.15 Mimo rozsah v1 klienta
-iOS, webový klient, přílohy a obrázky, hovory, skupinové konverzace, záloha a více zařízení (bod 11 v sekci 9), FCM (Worker ho umí, klient ne), proxy/Tor, tokenová ekonomika. Co je ve specifikaci protokolu nedefinované, se v klientovi nevymýšlí.
+iOS, webový klient, přílohy a obrázky, hovory, skupinové konverzace, záloha a více zařízení (bod 11 v sekci 9), FCM (Worker ho umí, klient ne), obecné proxy (Tor je v D9), tokenová ekonomika. Co je ve specifikaci protokolu nedefinované, se v klientovi nevymýšlí.

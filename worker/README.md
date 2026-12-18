@@ -24,6 +24,7 @@ src/
   push/               registrace tokenu, /wake, fronta, odesílatelé FCM a APNs
   limiter.ts          Durable Object RateLimiter (token bucket + nonce)
   routing.ts          výběr nodů (power-of-two-choices)
+  relay.ts            relay WebSocketu klienta na node bez jeho IP (PROTOCOL §8.2)
   ticket.ts, hrw.ts, auth.ts, hashcash.ts, crypto.ts, canonical.ts, encoding.ts
 test/                 testy po milnících + sdílené vektory (vectors.test.ts)
 scripts/gen-vectors.ts
@@ -73,4 +74,4 @@ Náhodný klíč: `head -c 32 /dev/urandom | basenc --base64url | tr -d '='`.
 
 Rotace tajemství: `npx wrangler secret put <NÁZEV> -c wrangler.production.json`. Výměna `WORKER_SIGNING_KEY` znamená nové `WORKER_PUBKEY` u všech nodů i klientů.
 
-Zbývá ručně: rate limiting (WAF) pro `/register*` a `/route` (Worker má vlastní limiter v DO, WAF pravidlo je druhá vrstva) a ověření blokujících bodů 1, 2 a 5 z ARCHITECTURE §9 na nasazených nodech.
+Zbývá ručně: rate limiting (WAF) pro `/register*`, `/route` a `/relay/*` (Worker má vlastní limiter v DO, WAF pravidlo je druhá vrstva) a ověření blokujících bodů 1, 2 a 5 z ARCHITECTURE §9 na nasazených nodech. U bodu 1 (relay) echo serverem za tunelem změřit, že `cf-connecting-ip` a `x-forwarded-for` nesou maskovací adresu, a povolit Tor exity na `/route`, `/relay/*`, `/directory` a `/push/register` (`client/ANONYMITA.md`, „Předpoklady mimo klient“).

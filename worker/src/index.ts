@@ -23,6 +23,7 @@ import type { SignedDirectory } from "./registry/directory";
 import { KV_DIRECTORY, KV_SNAPSHOT } from "./registry/snapshot";
 import { selectNodes, type Snapshot } from "./routing";
 import { issueTicket } from "./ticket";
+import { handleRelay } from "./relay";
 
 export { Registry } from "./registry/registry";
 export { RateLimiter } from "./limiter";
@@ -61,6 +62,17 @@ function numOrNull(v: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+const MAX_EXCLUDE = 16;
+
+function parseExclude(raw: string | null): Set<string> {
+  if (!raw) return new Set();
+  const ids = raw.split(",");
+  if (ids.length > MAX_EXCLUDE || ids.some((id) => !/^[a-z2-7]{52}$/.test(id))) {
+    throw new HttpError("bad_request", `'exclude' must be at most ${MAX_EXCLUDE} comma separated node ids`);
+  }
+  return new Set(ids);
+}
+
 async function handleRoute(request: Request, env: Env, cfg: Config): Promise<Response> {
   const ek = new URL(request.url).searchParams.get("ek");
   if (!ek || !b64uDecodeLen(ek, 32)) throw new HttpError("bad_request", "query parameter 'ek' must be a 32 byte key in base64url");
@@ -74,9 +86,13 @@ async function handleRoute(request: Request, env: Env, cfg: Config): Promise<Res
     throw new HttpError("insufficient_nodes", `fewer than ${cfg.minLiveNodes} live nodes`, 10);
   }
 
+  // Klient s více spojeními (kompartmenty, client/ANONYMITA.md §2.4) vyloučí nody, na kterých už spojení má.
+  // Když by nezbyl žádný node, výjimky se ignorují: lepší sdílený node než žádné spojení.
+  const exclude = parseExclude(new URL(request.url).searchParams.get("exclude"));
+  const allowed = live.filter((n) => !exclude.has(n.id));
   const cf = (request.cf ?? {}) as Record<string, unknown>;
   const chosen = selectNodes(
-    live,
+    allowed.length > 0 ? allowed : live,
     {
       lat: numOrNull(cf.latitude),
       lon: numOrNull(cf.longitude),
@@ -294,6 +310,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   if (path === "/register/activate" && method === "POST") return handleSigned(request, env, cfg, "activate");
   if (path === "/deregister" && method === "POST") return handleSigned(request, env, cfg, "deregister");
   if (path === "/ws" && method === "GET") return handleWs(request, env, cfg);
+  if (path.startsWith("/relay/") && method === "GET") return handleRelay(request, env, cfg, path.slice("/relay/".length), clock.nowS());
   if (path === "/wake" && method === "POST") return handleWakeRoute(request, env, cfg);
   if (path === "/push/register" && (method === "POST" || method === "DELETE")) {
     return handlePushRegister(request, env, cfg, clock.nowS());

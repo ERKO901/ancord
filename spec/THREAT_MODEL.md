@@ -7,7 +7,7 @@ Doplněk k `ARCHITECTURE.md` §8. Popisuje, co Worker (control plane) chrání, 
 | Aktivum | Kdo ho drží | Kdo ho nesmí získat |
 |---|---|---|
 | Obsah zpráv | klienti (E2E) | Worker, operátoři nodů |
-| IP uživatele | Cloudflare | operátoři nodů (**dnes ji vidí**, viz níže), Worker (jen `request.cf` při `/route`, neukládá se) |
+| IP uživatele | Cloudflare (a tedy Worker; v režimu Tor ani ten) | operátoři nodů (relay Workeru, sekce 6; platí až pro klienty D9 a po změření v C) |
 | Privátní klíč Workeru (podpis ticketů a adresáře) | secret `WORKER_SIGNING_KEY` | kdokoli mimo Worker |
 | Cloudflare API token Workeru | secret `CF_API_TOKEN` (Tunnel Edit + DNS Edit jen pro zónu) | kdokoli mimo Worker |
 | Push tokeny | KV, šifrované AES-GCM (`PUSH_ENC_KEY`, AAD = `push_id`) | nody, útočník s přístupem jen ke KV |
@@ -34,6 +34,7 @@ Worker je **důvěryhodný pro dostupnost a poctivost routingu, nikoli pro obsah
 
 ## 3. Co Worker vidí
 - Při `/route`: `request.cf` klienta (region, souřadnice podle IP geolokace Cloudflare) použité jen k výběru, neukládá se.
+- Při `/relay` (PROTOCOL §8.2): IP klienta, `node_id`, ticket (s `ek`) a jak dlouho spojení trvá. Obsah ne (kanál klient↔node). Worker nic z toho neloguje a invocation logs jsou vypnuté, ale Cloudflare a kdokoli s přístupem k účtu to vidí v analytice, Security Events, WAF logu a `wrangler tail`. Worker je Cloudflare, takže tím nevzniká nový pozorovatel: tyto údaje měl Cloudflare i dřív. Kompromitovaný Worker nebo účet by je ale mohl ukládat; proti tomu chrání jen režim Tor v klientu.
 - Při `/wake`: `push_id` a `mailbox_id` anchoru, čas. (ARCHITECTURE §5.4 popisuje wake s `mailbox_id`, je to nutné k ověření anchoru.)
 - Při registraci push: IP klienta, `push_id` a token. Klient registruje stejný token pod `push_id` schránky i všech svých konverzací, takže Worker může tyto `push_id` spojit k jednomu zařízení a přes veřejný profil i k adrese (`pk`). Zná tedy počet konverzací uživatele a časy, kdy ho která budí; s kým mluví, nezná (`mailbox_id` je blinded).
 - U nodů: veřejný klíč, hostname, ASN a hash IP prefixu (HMAC, nelze zpětně odvodit IP), tvrzené a naměřené zdroje, polohu podle spojení (země, kontinent, colo, souřadnice).
@@ -46,7 +47,17 @@ Mobilní klient, UI, tokenová ekonomika. Cloudflare vidí IP adresy, čas a zao
 
 ## 6. Data plane (node)
 
-Operátor anchoru vidí: `mailbox_id` (hash sdíleného tajemství, nespojitelný s identitou), velikost a čas zápisu a čtení. **IP uživatele vidí jen gateway**, ke které se klient připojí (anchory vidí IP gateway, ne klienta; měření C3, `ARCHITECTURE.md` §9 bod 1): Transform Rule odstraní jen hlavičky podvržené klientem, skutečná IP dorazí v `cf-connecting-ip` a v `x-forwarded-for` (přidává `cloudflared`), spolu s `cf-ipcountry`. Node tyto hlavičky nečte ani neloguje, ale poctivost operátora nelze předpokládat. Přijatelné jen pro vlastní (genesis) nody; pro otevřenou síť je nutná gateway Worker (varianta B) nebo jiný transport. Rozhodnutí je otevřené. Obsah vidí jen jako ciphertext.
+Operátor anchoru vidí: `mailbox_id` (hash sdíleného tajemství, nespojitelný s identitou), velikost a čas zápisu a čtení. Obsah vidí jen jako ciphertext.
+
+**IP uživatele node nevidí, pokud klient používá relay** (klient D9; starší klient připojuje přímo a IP prozradí). Klient se připojuje přes relay Workeru (PROTOCOL §8.2), který na node pošle nový požadavek jen s maskovací adresou v `x-real-ip`; z ní Cloudflare odvodí `cf-connecting-ip` a `cloudflared` `x-forwarded-for`. Anchory vidí jen gateway. Node navíc hlavičky s IP, polohou a otiskem klienta zahodí před jakýmkoli handlerem (obrana do hloubky pro poctivé operátory). Zbytek, který gateway vidí: maskovací adresu, colo Cloudflare v `cf-ray` (zhruba region), časování a délku spojení a do změření možná i zemi klienta (`cf-ipcountry`) nebo polohu, kdyby na zóně někdo zapnul hlavičky polohy návštěvníka. **[ověřit]** ve fázi C (`ARCHITECTURE.md` §9 bod 1): že na origin dorazí maskovací adresa a žádná poloha. Do ověření nelze anonymitu vůči nodům slibovat.
+
+**Gateway a sociální graf.** Gateway vidí v kanálu, které `mailbox_id` spojení odebírá, kam píše, čí profil zveřejňuje a čí hledá. Klient, který by vše dělal jedním spojením, by gatewayi prozradil vazbu `pk` ↔ všechny jeho konverzace, a gateway ve spolupráci s anchory (vidí gateway protistrany u `put` a presence) by skládala sociální graf. Obrana je v klientu: oddělená spojení s vlastním `ek`, `/route` a podle možnosti jiným nodem pro profil a schránku, pro každou konverzaci a pro vyhledání profilu (`client/ANONYMITA.md`). Zbytkové riziko: spolupracující nody mohou spojení korelovat podle času: připojení najednou, odpojení najednou (zánik procesu na Androidu zruší presence všech kompartmentů v jednom okamžiku, proti tomu prodlevy nepomohou), přijetí obálky na gatewayi profilu a hned nato odběr nového mailboxu na jiné gatewayi. Klient to zmírňuje náhodnými prodlevami, plně ne. V malé síti (3–20 nodů) se různé nody pro všechna spojení zaručit nedají.
+
+| Kdo | IP | `pk` | Konverzace (`mailbox_id`) | Obsah |
+|---|---|---|---|---|
+| Cloudflare / Worker | ano (ne v režimu Tor) | přes push registraci, viz sekce 3 | jen počet přes push | ne |
+| Gateway | ne (maskovací adresa) | jen spojení profilu, ne konverzací | jen svého spojení | ne |
+| Anchor | ne | jen anchor profilu | jen svých mailboxů | ne |
 
 | Hrozba | Obrana v implementaci | Zbytkové riziko |
 |---|---|---|

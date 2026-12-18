@@ -4,7 +4,9 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-10-01",
   "compatibility_flags": ["nodejs_compat"],
-  "observability": { "enabled": true },
+  // Invocation logs by ukládaly metadata každého požadavku (včetně /route a /relay klientů).
+  // Logují se jen vlastní události (console.log), které IP ani `request.cf` klienta nenesou.
+  "observability": { "enabled": true, "logs": { "invocation_logs": false } },
 
   "durable_objects": {
     "bindings": [

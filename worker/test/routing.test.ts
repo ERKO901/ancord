@@ -218,3 +218,28 @@ describe("selectNodes (power-of-two-choices)", () => {
     }
   });
 });
+
+describe("GET /route?exclude (kompartmenty, PROTOCOL §8)", () => {
+  async function routeExcl(exclude: string): Promise<Response> {
+    resetRouteCache();
+    return exports.default.fetch(new Request(`${BASE}/route?ek=${EK}&exclude=${exclude}`));
+  }
+
+  it("vyloučené nody nevrací, a když by nezbyl žádný, výjimky ignoruje", async () => {
+    const nodes = await fourNodes();
+    const ex = nodes.slice(0, 2).map((n) => n.nodeId);
+    const body = (await (await routeExcl(ex.join(","))).json()) as any;
+    const got = body.nodes.map((n: any) => n.node_id);
+    expect(got.length).toBeGreaterThan(0);
+    for (const id of ex) expect(got).not.toContain(id);
+    const all = (await (await routeExcl(nodes.map((n) => n.nodeId).join(","))).json()) as any;
+    expect(all.nodes.length).toBe(3);
+  });
+
+  it("odmítne nesmyslné nebo příliš dlouhé exclude", async () => {
+    await fourNodes();
+    expect((await routeExcl("evil")).status).toBe(400);
+    expect((await routeExcl(Array(17).fill("a".repeat(52)).join(","))).status).toBe(400);
+  });
+});
+

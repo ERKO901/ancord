@@ -7,6 +7,7 @@ import { timeoutSignal } from "../http";
 import { TUNNEL_NAME_PREFIX } from "../cloudflare";
 import { all, getNode, one, run, type Claimed, type NodeRow } from "./store";
 import { log, type RegCtx } from "./context";
+import type { Env } from "../env";
 
 export interface BeginInput {
   pubkey: string;
@@ -311,11 +312,15 @@ export function requireKnownNode(ctx: RegCtx, auth: AuthCtx): NodeRow {
   return node;
 }
 
-/** Kam Worker pošle žádost o důkaz. `PROOF_ORIGIN` platí jen v mock režimu (lokální vývoj bez tunelu). */
 /** Origin nodu, jak ho vidí Worker (v mock režimu `PROOF_ORIGIN`, jinak `https://<hostname>`). */
-export function proofOrigin(ctx: RegCtx, hostname: string): string {
-  const dev = ctx.env.CLOUDFLARE_MODE === "mock" ? ctx.env.PROOF_ORIGIN : undefined;
+export function nodeOrigin(env: Pick<Env, "CLOUDFLARE_MODE" | "PROOF_ORIGIN">, hostname: string): string {
+  const dev = env.CLOUDFLARE_MODE === "mock" ? env.PROOF_ORIGIN : undefined;
   return dev ? dev.replace("{hostname}", hostname).replace(/\/+$/, "") : `https://${hostname}`;
+}
+
+/** Kam Worker pošle žádost o důkaz. `PROOF_ORIGIN` platí jen v mock režimu (lokální vývoj bez tunelu). */
+export function proofOrigin(ctx: RegCtx, hostname: string): string {
+  return nodeOrigin(ctx.env, hostname);
 }
 
 export async function activate(ctx: RegCtx, auth: AuthCtx): Promise<{ status: "active" }> {

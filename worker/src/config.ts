@@ -44,6 +44,13 @@ export interface Config {
 
   routing: { nearKm: number };
 
+  /**
+   * Relay WebSocketu klienta na node (ARCHITECTURE.md §4, PROTOCOL §8.2). Klient se připojuje přes Worker,
+   * aby operátor nodu nedostal jeho IP. `maskIp` se pošle jako `x-real-ip`: u subrequestu do stejné zóny
+   * z ní Cloudflare odvodí `cf-connecting-ip` (a `cloudflared` z ní `x-forwarded-for`).
+   */
+  relay: { enabled: boolean; maskIp: string; maxTicketChars: number };
+
   score: {
     ref: { cpuHps: number; ramMb: number; storageGb: number; bandwidthMbps: number };
     weights: { cpu: number; ram: number; storage: number; bandwidth: number };
@@ -119,6 +126,8 @@ const base: Config = {
   limits: { enabled: false, maxPerAsn: 3, maxPerPrefix: 2, asnBanPenalties: 5 },
 
   routing: { nearKm: 3000 },
+
+  relay: { enabled: true, maskIp: "2a06:98c0:3600::103", maxTicketChars: 512 },
 
   score: {
     ref: { cpuHps: 2_000_000, ramMb: 2, storageGb: 0.0078125, bandwidthMbps: 10 },

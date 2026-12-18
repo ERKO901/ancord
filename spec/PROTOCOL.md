@@ -205,7 +205,7 @@ a vezmi `r` nodů s nejvyšší `weight` (porovnání jako big-endian 256bitové
 ```json
 {"epoch":4242,"ttl":120,"nodes":[{"node_id":"…","hostname":"…","ticket":"<ticket>"}]}
 ```
-Počet nodů určuje profil (`route_nodes`, výchozí 3), první je preferovaný. `503 insufficient_nodes`, pokud je živých nodů méně než `min_live_nodes`. Odpověď má `Cache-Control: no-store`.
+Počet nodů určuje profil (`route_nodes`, výchozí 3), první je preferovaný. Volitelný parametr `exclude=<node_id>,<node_id>,…` (nejvýše 16, jinak `400`) vyloučí nody, na kterých už klient má jiné spojení (kompartmenty, `client/ANONYMITA.md` §2.4). Když by po vyloučení nezbyl žádný živý node, Worker výjimky ignoruje. `503 insufficient_nodes`, pokud je živých nodů méně než `min_live_nodes`. Odpověď má `Cache-Control: no-store`.
 
 **Ticket** = `b64u(canonical_json(body)) ‖ "." ‖ b64u(sig)` kde
 ```json
@@ -215,13 +215,25 @@ Počet nodů určuje profil (`route_nodes`, výchozí 3), první je preferovaný
 
 ### 8.1 Admission na nodu
 
-Klient se připojí na `wss://<hostname>/client` (WebSocket). Cloudflare ukončuje TLS, proto se mezi klientem a nodem navazuje vlastní autentizovaný šifrovaný kanál (§14.1). Admission je jeho součástí:
+Klient se připojí přes relay Workeru `wss://<worker>/relay/<node_id>?t=<ticket>` (§8.2), relay ho spojí s `/client` nodu. Přímé `wss://<hostname>/client` smí klient použít jen ve vývoji: operátor nodu by dostal jeho IP. Cloudflare ukončuje TLS, proto se mezi klientem a nodem navazuje vlastní autentizovaný šifrovaný kanál (§14.1). Admission je jeho součástí:
 
 1. Klient **před připojením** ověří ticket klíčem Workeru, který má připnutý mimo síť: podpis, `nid` odpovídá `node_id` z trasy, `ek` je jeho klíč, `exp`. Bez toho by trasu mohl podvrhnout kdokoli na cestě.
 2. Node po upgradu pošle `{"t":"hello","v":1,"node_id":"<node_id>","challenge":"<b64u 32 B>"}`, kde `v` je verze protokolu (celé číslo, tento dokument je verze 1). Klient s jinou `v` (nebo bez ní, tedy se starým nodem) spojení ukončí s chybou „protocol mismatch“ ještě před výměnou klíčů a neposílá ticket; klient odpoví `init`, node `accept` a od té chvíle je vše šifrované (§14.1).
 3. Klient do `auth_timeout_s` (výchozí 10 s) pošle šifrovaně `{"t":"auth","ticket":"<ticket>","sig":"<b64u>"}`, kde `sig` je Ed25519 klíčem `ek` přes doménu `ancord/v1/chan-client` a `payload = th` (přepis handshaku, §14.1). Podpis váže `ek` k tomuto jedinému spojení; ticket sám bez `ek` nestačí.
 4. Node ověří ticket (§8: podpis Workeru, `nid`, `exp`), podpis proti `ek` z ticketu a že `n` nebyl použit (jednorázové do `exp`). Při úspěchu odpoví `{"t":"ready"}`, jinak `{"t":"error","reason":"…"}` a zavře spojení kódem `4401`. Bez `auth` do limitu se zavře kódem `4408`. Rámec, který nejde ověřit, zavře spojení kódem `4400`.
 5. Po `ready` node odpovídá na `{"t":"ping"}` zprávou `{"t":"pong"}`. Zprávy data plane (`send`, `fetch`, `ack`, `subscribe`) jsou v §13.
+
+### 8.2 Relay klienta
+
+`GET /relay/<node_id>?t=<ticket>` na Workeru, s WebSocket upgrade. Účel: node nedostane IP klienta (`ARCHITECTURE.md` §4).
+
+1. Worker odmítne požadavek bez upgrade (`426`), s `node_id`, které není 52 znaků base32 (`400`), a bez ticketu nebo s ticketem, který nevydal on, není pro `node_id`, je prošlý nebo delší než `relay.maxTicketChars` (`401`). Pak node vůbec nekontaktuje. Jednorázovost ticketu (`n`) Worker nekontroluje, to dělá node v §8.1.
+2. Cíl je `https://node-<prefix node_id>.<zóna>/client` (§2), odvozený jen z `node_id`. Požadavek na node je nový a nese **pouze** `upgrade: websocket`, `x-real-ip: <relay.maskIp>` a `user-agent: ancord-relay/1`. Žádná hlavička ani parametr z požadavku klienta se nepřenáší, ticket také ne (node ho dostane až šifrovaně v `auth`).
+3. Odpoví-li node `101`, Worker vrátí klientovi `101` se socketem nodu a bez hlaviček nodu. Jinak `502 upstream`.
+4. Relay nic neloguje a nic neukládá. Obsah je kanál §14.1, Worker ho nečte. Klient identitu nodu ověřuje jako v §8.1 a §14.1, takže relay nemůže node podvrhnout (nezná jeho klíč) ani číst provoz.
+5. `relay.enabled = false` vypne relay (`404`); v profilech je zapnutý.
+
+Klient s chybou `401` požádá o nový `/route` a s `502` zkusí další node z trasy. Ticket z jedné trasy patří vždy k jednomu `ek`, takže klient, který otevírá oddělená spojení (`client/ANONYMITA.md`), volá `/route` pro každé spojení s novým `ek`.
 
 Volba nodů: viz `worker/` (power-of-two-choices nad váženým výběrem filtrovaným podle vzdálenosti klienta z `request.cf`). Klienti na pořadí nemají spoléhat nad rámec „první je preferovaný“.
 
@@ -447,7 +459,7 @@ c = XChaCha20-Poly1305(k_r2i, nonce = n', aad = "ancord/v1/n2n/res" ‖ sid ‖ 
 Odpověď je vázaná na `n` požadavku, takže ji nelze přiřadit k jinému požadavku. Stavy operací (§13.4) jsou uvnitř; `200` vnějšího HTTP znamená jen „session platí“. Nonce jsou náhodné 192bitové, takže session unese libovolný počet požadavků bez rizika kolize.
 
 ### 14.3 Co kanál nekryje
-- IP adresy, čas a hrubá velikost rámců (padding 256 B) jsou Cloudflare vidět; odesílatel a příjemce nejsou před nodem skryti kromě blinded `mailbox_id` (`THREAT_MODEL.md`).
+- IP adresy, čas a hrubá velikost rámců (padding 256 B) jsou Cloudflare vidět. Node IP klienta nevidí, pokud klient jde přes relay (§8.2); vidí ale, které `mailbox_id` přes jedno spojení odebírá a kam píše. Odesílatel a příjemce před ním skryti nejsou kromě blinded `mailbox_id`, proto klient rozděluje odběry do oddělených spojení (`client/ANONYMITA.md`, `THREAT_MODEL.md`).
 - Spojení nody ↔ Worker (heartbeat, `/wake`, `/route`) vede přes infrastrukturu Cloudflare z podstaty: Worker je Cloudflare. Vidí `push_id` a u `/wake` i `mailbox_id`; obsah zpráv nikdy.
 - Klient musí mít klíč Workeru připnutý mimo síť (`WORKER_PUBKEY`). Nody ho smějí poprvé stáhnout jen s výslovným `TRUST_WORKER_KEY_ON_FIRST_USE` (vývoj).
 
@@ -551,7 +563,7 @@ Aby anchor mohl offline příjemce vzbudit (§13.6), musí odesílatel znát `pu
 
 ### 15.12 Online klient
 Doporučený průběh klienta, který je připojený (CLI `ancord online`):
-1. `GET /route` (§8): Worker vrátí 3 nody a tickety. Klient se připojí na první, který ho přijme (§8.1, §14.1). Worker se dál doručování neúčastní.
+1. `GET /route` (§8): Worker vrátí 3 nody a tickety. Klient se připojí přes relay (§8.2) na první, který ho přijme (§8.1, §14.1). Worker spojení jen přeposílá, doručování se neúčastní. Klient s více spojeními (kompartmenty, `client/ANONYMITA.md`) opakuje kroky 1 až 3 pro každé spojení zvlášť, s novým `ek`; profil zveřejňuje a schránku odebírá jen spojením, které nenese žádnou konverzaci.
 2. Je-li potřeba (rotace `spk`, použité `otks`, nejpozději po 7 dnech), klient zveřejní profil (§15.2). CLI ho zveřejní při každém připojení.
 3. `subscribe` schránky a příchozích mailboxů všech konverzací (§15.8, nejvýše 32 na spojení). Gateway spočítá anchory a oznámí jim presence. Pak `fetch` toho, co čekalo.
 4. Nová zpráva ve schránce: klient obálku zpracuje (§15.4), uloží klíče a konverzaci, potvrdí obálku, přihlásí odběr nového mailboxu a znovu zveřejní profil (spotřebovaný `otk`).

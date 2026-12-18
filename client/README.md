@@ -14,6 +14,7 @@ Tauri 2 + Svelte 5 + TypeScript (`strict`) + čisté CSS. Návrh je v `ARCHITECT
 | D5 desktop hardening | **hotovo, kromě částí, které toto prostředí neumí**: single-instance, `set_content_protected` podle „Zvýšené ochrany“ (na Linuxu bez účinku), `PR_SET_DUMPABLE=0` při startu (Linux; test `core_dumps_are_disabled`), test `deps_audit` (`Cargo.lock`) a `test/deps.test.ts` (`package-lock.json`: žádná telemetrie, crash reporter ani ambientní pluginy), odchozí spojení: E2E test `src/e2e.rs` vzorkuje sokety procesu a klient smí mluvit jen s Workerem a přesměrováním k nodům. Packaging: `npx tauri build --bundles deb` projde (3,1 MiB). **Zbývá:** instalátory pro Windows a macOS (potřebují cílový OS, nezkoušeno), WER/macOS crash reporter, tray/autostart (volitelné, nedělá se) |
 | D6 Android | **rozpracováno, jen Rust část**: `net::sync_once` / `Core::sync_once` (`/route` → připojení → `attach` → odpojení, ack až po uložení, odmítne běžet vedle online úlohy); E2E test v `src/e2e.rs` (příjem offline zprávy, podruhé 0 = bez duplicit). Limit 20 s hlídá jen fázi spojení, `attach` se kvůli bezpečnosti stavu nepřerušuje (tvrdý limit musí vynutit volající). **Prototyp 13.10 ověřen** na emulátoru (bod 13 v §9): `SyncReceiver.kt` → JNI `android_sync.rs` → `sync_once` bez Activity a WebView; build: `tauri android build --debug --target x86_64 --apk` s `ANDROID_HOME`, `NDK_HOME` (26.3), `JAVA_HOME` a vypálenými `ANCORD_WORKER_URL`, `ANCORD_WORKER_PUBKEY`, `ANCORD_NODE_URL` (Worker a nody z `dev/local.sh` přes `adb reverse`). **Ochrana okna hotová** (`MainActivity.kt`: `FLAG_SECURE` před `super.onCreate`, `setRecentsScreenshotEnabled(false)`, `setHideOverlayWindows` s oprávněním `HIDE_OVERLAY_WINDOWS` v manifestu, `setAccessibilityDataSensitive`, `setContentSensitivity`; na emulátoru API 36 okno nese `SECURE` a `HIDE_NON_SYSTEM_OVERLAY_WINDOWS`, `adb screencap` je černý). **Zbývá:** Keystore, UnifiedPush receiver, skener QR, kontrola WebView |
 | D7–D8 | není |
+| D9 anonymita | serverová část hotová (relay Workeru, PROTOCOL §8.2); klient zatím připojuje přímo, takže operátor gateway vidí IP. Co udělat: **`ANONYMITA.md`** |
 
 ## Příkazy
 
@@ -46,6 +47,8 @@ Spodní navigace (Chaty, Kontakty, Profil, Nastavení; na širokém okně pod se
 ## Síť
 
 Adresa a veřejný klíč Workeru jsou kořeny důvěry (§13.3) a zapékají se při buildu: `ANCORD_WORKER_URL`, `ANCORD_WORKER_PUBKEY` (b64u, z `/.well-known/ancord-key` při nasazení), volitelně `ANCORD_NODE_URL` (šablona adresy nodu, výchozí `wss://{hostname}/client`) a `ANCORD_POW_BITS` (obtížnost profilu, výchozí 10). Debug build je čte i za běhu z prostředí, release ne. Bez URL a klíče zůstane klient offline a zprávy čekají ve frontě.
+
+**Pozor:** přímé připojení na `wss://{hostname}/client` prozradí IP uživatele operátorovi nodu. Release má jít jen přes relay Workeru (`ANONYMITA.md` §1); `ANCORD_NODE_URL` je jen pro vývoj.
 
 Proti `dev/local.sh`:
 ```
